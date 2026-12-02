@@ -39,7 +39,7 @@ python -m pip install diffusers==0.30.3 transformers==4.40.0 huggingface-hub==0.
   numpy pillow plyfile tqdm matplotlib opencv-python scikit-image imageio ninja setuptools wheel
 ```
 
-Copy `submodules/diff-gaussian-rasterization` and `submodules/simple-knn` from a recursive checkout of the 3DGS repository into this project's `submodules/` directory. Upstream revision `54c035f` provides the rasterizer with depth output used by DCGS. [3D Gaussian Splatting]()
+Copy `submodules/diff-gaussian-rasterization` and `submodules/simple-knn` from a recursive checkout of the 3DGS repository into this project's `submodules/` directory. Upstream revision `54c035f` provides the rasterizer with depth output used by DCGS. [3D Gaussian Splatting](https://github.com/graphdeco-inria/gaussian-splatting)
 
 ```bash
 python -m pip install --no-build-isolation ./submodules/diff-gaussian-rasterization ./submodules/simple-knn
@@ -47,9 +47,9 @@ python -m pip install --no-build-isolation ./submodules/diff-gaussian-rasterizat
 
 ### Download pretrained models
 
-- **Stable Diffusion v1.5** provides the diffusion features for both global and local editing. Place its Diffusers-format checkpoint in `pre_models/stable-diffusion-v1-5/`, or pass another directory with `--pretrained_model_path`. [Model weights]()
-- **VGG-16** provides the style features. Torchvision downloads the ImageNet weights on first use. [Model weights]()
-- **SAM 2.1 Hiera Small** propagates object selections for local editing. Install the SAM 2 package and place `sam2.1_hiera_small.pt` in `pre_models/sam2/checkpoints/`. For command-line runs, set `local_sam_pt` in `demo.py` to the checkpoint's absolute path. [SAM 2]() · [Model weights]()
+- **[Stable Diffusion v1.5]((https://ai.gitee.com/hf-models/runwayml/stable-diffusion-v1-5/tree/main))** provides the diffusion features for both global and local editing. Place its Diffusers-format checkpoint in `pre_models/stable-diffusion-v1-5/`, or pass another directory with `--pretrained_model_path`.
+- **VGG-16** provides the style features. Torchvision downloads the ImageNet weights on first use.
+- **SAM 2.1 Hiera Small** propagates object selections for local editing. Install the SAM 2 package and place `sam2.1_hiera_small.pt` in `pre_models/sam2/checkpoints/`. For command-line runs, set `local_sam_pt` in `demo.py` to the checkpoint's absolute path. [SAM 2]() · 
 
 ## 🚀 Inference
 
