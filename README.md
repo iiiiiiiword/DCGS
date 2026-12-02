@@ -47,13 +47,13 @@ python -m pip install --no-build-isolation ./submodules/diff-gaussian-rasterizat
 
 ### Download pretrained models
 
-- **[Stable Diffusion v1.5]((https://ai.gitee.com/hf-models/runwayml/stable-diffusion-v1-5/tree/main))** provides the diffusion features for both global and local editing. Place its Diffusers-format checkpoint in `pre_models/stable-diffusion-v1-5/`, or pass another directory with `--pretrained_model_path`.
-- **VGG-16** provides the style features. Torchvision downloads the ImageNet weights on first use.
-- **SAM 2.1 Hiera Small** propagates object selections for local editing. Install the SAM 2 package and place `sam2.1_hiera_small.pt` in `pre_models/sam2/checkpoints/`. For command-line runs, set `local_sam_pt` in `demo.py` to the checkpoint's absolute path. [SAM 2]() · 
+- **[Stable Diffusion v1.5](https://ai.gitee.com/hf-models/runwayml/stable-diffusion-v1-5/tree/main)** provides the diffusion features for both global and local editing. Place its Diffusers-format checkpoint in `pre_models/stable-diffusion-v1-5/`, or pass another directory with `--pretrained_model_path`.
+- **VGG-16** provides the style features. 
+- **[SAM 2](https://github.com/facebookresearch/sam2)** propagates object selections for local editing. Install the SAM 2 package and place `sam2.1_hiera_small.pt` in `pre_models/sam2/checkpoints/`. 
 
 ## 🚀 Inference
 
-The example below uses the LLFF Flower scene. Place its undistorted images and COLMAP model under `datasets/llff/flower/images/` and `datasets/llff/flower/sparse/0/`. Set `STYLE` to your reference image. [LLFF dataset]()
+The example below uses the [LLFF dataset]((https://nerfbaselines.github.io/llff)). Set `STYLE` to your reference image. 
 
 ```bash
 SCENE=datasets/llff/flower
