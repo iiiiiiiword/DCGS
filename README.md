@@ -13,7 +13,7 @@ This is the official PyTorch implementation of DCGS. If you find this project us
 
 <!--
 <div align="center">
-  <img src="" width="800" alt="DCGS paper teaser">
+  <img src="assets/teaser.png" width="800" alt="DCGS paper teaser">
 </div>
 -->
 
