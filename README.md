@@ -3,8 +3,8 @@
 This is the official PyTorch implementation of DCGS. If you find this project useful, please consider giving it a star ⭐ on GitHub.
 
 > **DCGS: Diffusion-Prior-Guided Controllable Style Transfer for 3D Gaussian Splatting** <br>
-> <!-- [Author name]() · [Author name]() <br> -->
-> <!-- *Venue and year* <br> -->
+> [Boyu He](https://iiiiiiiword.github.io), [Yunfan Ye](https://yunfan1202.github.io/), Xichen Tan, Zhiping Cai <br>
+> *AAAI 2027* <br>
 > [Project Page]() | [Paper]()
 
 ## 📖 Introduction
