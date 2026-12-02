@@ -39,7 +39,7 @@ python -m pip install diffusers==0.30.3 transformers==4.40.0 huggingface-hub==0.
   numpy pillow plyfile tqdm matplotlib opencv-python scikit-image imageio ninja setuptools wheel
 ```
 
-Copy `submodules/diff-gaussian-rasterization` and `submodules/simple-knn` from a recursive checkout of the 3DGS repository into this project's `submodules/` directory. Upstream revision `54c035f` provides the rasterizer with depth output used by DCGS. [3D Gaussian Splatting](https://github.com/graphdeco-inria/gaussian-splatting)
+Copy `submodules/diff-gaussian-rasterization` and `submodules/simple-knn` from a recursive checkout of the [3DGS repository]((https://github.com/graphdeco-inria/gaussian-splatting)) into this project's `submodules/` directory. Upstream revision `54c035f` provides the rasterizer with depth output used by DCGS.
 
 ```bash
 python -m pip install --no-build-isolation ./submodules/diff-gaussian-rasterization ./submodules/simple-knn
