@@ -8,14 +8,10 @@ This is the official PyTorch implementation of DCGS. If you find this project us
 > [Project Page]() | [Paper]()
 
 ## 📖 Introduction
-
 **TL;DR: DCGS transfers the style of a reference image to an entire 3D Gaussian scene or to an object selected with a few clicks in one view.**
-
-<!--
 <div align="center">
   <img src="assets/teaser.png" width="800" alt="DCGS paper teaser">
 </div>
--->
 
 <p align="justify">
 <strong>Abstract:</strong> Transferring an artistic style to a 3D scene requires matching reference textures to suitable scene regions and keeping edits consistent across viewpoints. DCGS uses diffusion features to guide both whole-scene and object-level style transfer. It first prunes unusually broad, low-opacity Gaussians that can become visible as artifacts after editing. For a local edit, DCGS propagates the user's selection across views with SAM 2 and uses depth-aware voting to identify the corresponding 3D Gaussians. A color warm-up transfers the reference palette. Context-Aware Sparse Nearest Neighbor Feature Matching (CAS-NNFM) then uses diffusion features and color cues to choose texture matches. Across the scenes evaluated in the paper, this approach reduces misplaced textures and style leakage at object boundaries.
