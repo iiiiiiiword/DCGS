@@ -53,7 +53,7 @@ python -m pip install --no-build-isolation ./submodules/diff-gaussian-rasterizat
 
 ## 🚀 Inference
 
-The example below uses the [LLFF dataset]((https://nerfbaselines.github.io/llff)). Set `STYLE` to your reference image. 
+The example below uses the [LLFF dataset](https://nerfbaselines.github.io/llff). Set `STYLE` to your reference image. 
 
 ```bash
 SCENE=datasets/llff/flower
