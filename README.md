@@ -1,69 +1,63 @@
 # DCGS: Diffusion-Prior-Guided Controllable Style Transfer for 3D Gaussian Splatting
 
-This is the official PyTorch implementation of the following publication，if you like our project, please give us a star ⭐ on GitHub for latest update.
+This is the official PyTorch implementation of DCGS. If you find this project useful, please consider giving it a star ⭐ on GitHub.
 
-<!-- Paper teaser goes here. -->
+> **DCGS: Diffusion-Prior-Guided Controllable Style Transfer for 3D Gaussian Splatting** <br>
+> <!-- [Author name]() · [Author name]() <br> -->
+> <!-- *Venue and year* <br> -->
+> [Project Page]() | [Paper]()
 
-## How it works
+## 📖 Introduction
 
-1. **Refine the Gaussians.** Scale-Aware Geometry Refinement (SAGR) prunes Gaussians with unusually large scale relative to their opacity before stylization.
-2. **Select the region.** Global mode edits the whole scene. In local mode, SAM 2 propagates first-frame clicks across views. Depth-aware voting assigns the selection to 3D Gaussians, and a background loss compares unselected pixels with the pre-stylization render.
-3. **Transfer color and texture.** A 100-step warm-up updates the spherical harmonic color coefficients using coarse color targets. Over the next 700 steps, Context-Aware Sparse Nearest Neighbor Feature Matching (CAS-NNFM) uses frozen diffusion features and RGB cues to choose VGG style matches from up to 4,096 sampled anchors per selected block.
+**TL;DR: DCGS transfers the style of a reference image to an entire 3D Gaussian scene or to an object selected with a few clicks in one view.**
 
-## Setup
+<!--
+<div align="center">
+  <img src="" width="800" alt="DCGS paper teaser">
+</div>
+-->
 
-The commands below use Linux, an NVIDIA GPU, Python 3.10 and PyTorch 2.5.1 built for CUDA 12.4. Building the two 3DGS extensions also requires a compatible CUDA toolkit with `nvcc` and a C++ compiler. Run the examples from the DCGS repository root.
+<p align="justify">
+<strong>Abstract:</strong> Transferring an artistic style to a 3D scene requires matching reference textures to suitable scene regions and keeping edits consistent across viewpoints. DCGS uses diffusion features to guide both whole-scene and object-level style transfer. It first prunes unusually broad, low-opacity Gaussians that can become visible as artifacts after editing. For a local edit, DCGS propagates the user's selection across views with SAM 2 and uses depth-aware voting to identify the corresponding 3D Gaussians. A color warm-up transfers the reference palette. Context-Aware Sparse Nearest Neighbor Feature Matching (CAS-NNFM) then uses diffusion features and color cues to choose texture matches. Across the scenes evaluated in the paper, this approach reduces misplaced textures and style leakage at object boundaries.
+</p>
+
+## 🏁 Setup
+
+The project uses the following environment. The paper experiments ran on an NVIDIA GeForce RTX 4090.
+
+- Ubuntu 22.04
+- Python 3.10
+- PyTorch 2.5.1 and torchvision 0.20.1 (CUDA 12.4)
+
+### Create a Conda Environment
 
 ```bash
-git clone https://github.com/iiiiiiiword/DCGS.git
-cd DCGS
-conda create -n dcgs python=3.10 -y
-conda activate dcgs
-python -m pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu124
+conda create -n DCGS python=3.10 -y
+conda activate DCGS
+```
+
+Install the CUDA 12.4 build of PyTorch and torchvision, then run the following commands from the DCGS repository root. The native extensions require a compatible CUDA toolkit with `nvcc` and a C++ compiler. [PyTorch installation instructions]()
+
+```bash
 python -m pip install diffusers==0.30.3 transformers==4.40.0 huggingface-hub==0.36.2 \
   numpy pillow plyfile tqdm matplotlib opencv-python scikit-image imageio ninja setuptools wheel
 ```
 
-Build the rasterizer and nearest-neighbor extension from the upstream 3DGS revision below. Its rasterizer provides the depth output used for local selection.
+Copy `submodules/diff-gaussian-rasterization` and `submodules/simple-knn` from a recursive checkout of the 3DGS repository into this project's `submodules/` directory. Upstream revision `54c035f` provides the rasterizer with depth output used by DCGS. [3D Gaussian Splatting]()
 
 ```bash
-git clone https://github.com/graphdeco-inria/gaussian-splatting.git ../dcgs-3dgs-deps
-git -C ../dcgs-3dgs-deps checkout 54c035f7834b564019656c3e3fcc3646292f727d
-git -C ../dcgs-3dgs-deps submodule update --init --recursive \
-  submodules/diff-gaussian-rasterization submodules/simple-knn
-python -m pip install --no-build-isolation \
-  ../dcgs-3dgs-deps/submodules/diff-gaussian-rasterization \
-  ../dcgs-3dgs-deps/submodules/simple-knn
+python -m pip install --no-build-isolation ./submodules/diff-gaussian-rasterization ./submodules/simple-knn
 ```
 
-Download the Stable Diffusion v1.5 components used for feature extraction. To use an existing Diffusers-format checkpoint, pass its directory to `demo.py --pretrained_model_path`. Torchvision downloads the ImageNet VGG-16 weights on first use. [Stable Diffusion v1.5 weights](https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5)
+### Download pretrained models
 
-```bash
-hf download stable-diffusion-v1-5/stable-diffusion-v1-5 \
-  --local-dir pre_models/stable-diffusion-v1-5 \
-  --include 'tokenizer/*' 'scheduler/*' '*/config.json' 'text_encoder/model.safetensors' \
-            'unet/diffusion_pytorch_model.safetensors' 'vae/diffusion_pytorch_model.safetensors'
-```
+- **Stable Diffusion v1.5** provides the diffusion features for both global and local editing. Place its Diffusers-format checkpoint in `pre_models/stable-diffusion-v1-5/`, or pass another directory with `--pretrained_model_path`. [Model weights]()
+- **VGG-16** provides the style features. Torchvision downloads the ImageNet weights on first use. [Model weights]()
+- **SAM 2.1 Hiera Small** propagates object selections for local editing. Install the SAM 2 package and place `sam2.1_hiera_small.pt` in `pre_models/sam2/checkpoints/`. For command-line runs, set `local_sam_pt` in `demo.py` to the checkpoint's absolute path. [SAM 2]() · [Model weights]()
 
-<details>
-<summary><strong>Local edits · install SAM 2.1 Small</strong></summary>
+## 🚀 Inference
 
-Global stylization needs only the models above. For a new local selection, install SAM 2 and download its Hiera Small checkpoint. [SAM 2 installation and weights](https://github.com/facebookresearch/sam2)
-
-```bash
-python -m pip install --no-build-isolation 'git+https://github.com/facebookresearch/sam2.git'
-mkdir -p pre_models/sam2/checkpoints
-curl -fL https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_small.pt \
-  -o pre_models/sam2/checkpoints/sam2.1_hiera_small.pt
-```
-
-The CLI currently uses an absolute checkpoint path. Set `local_sam_pt` in `DevaTrackerMaskExtractor._ensure_predictor` to the downloaded file on your machine. [Checkpoint loader](demo.py)
-
-</details>
-
-## Stylize a scene
-
-The example uses the LLFF Flower scene. Supply undistorted images in `datasets/llff/flower/images/`, a COLMAP reconstruction in `datasets/llff/flower/sparse/0/`, and a reference image of your choice. Set `STYLE` to that image. [LLFF scene data](https://github.com/Fyusion/LLFF)
+The example below uses the LLFF Flower scene. Place its undistorted images and COLMAP model under `datasets/llff/flower/images/` and `datasets/llff/flower/sparse/0/`. Set `STYLE` to your reference image. [LLFF dataset]()
 
 ```bash
 SCENE=datasets/llff/flower
@@ -72,61 +66,48 @@ STYLE=datasets/styles/0.jpg
 BASE="$RUN/stage1/point_cloud/iteration_30000/point_cloud.ply"
 ```
 
-### Reconstruct once
+**Reconstruct the scene once.** If you already have a trained 3DGS point cloud for this scene, set `BASE` to its PLY file and continue to stylization.
 
 ```bash
 python train.py -s "$SCENE" -m "$RUN/stage1" --disable_viewer
 ```
 
-This saves the base 3DGS model at iteration 30,000. If you already have a trained 3DGS PLY for these cameras, set `BASE` to that file and go directly to either edit below. You can reuse the base reconstruction for multiple styles.
-
-### Global edit
+**Choose a global or local edit.** Both modes use 100 color warm-up steps followed by 700 style optimization steps.
 
 ```bash
-python demo.py -s "$SCENE" -m "$RUN/global" \
-  --point_cloud "$BASE" --style "$STYLE" --mode global
+# Transfer the reference style to the entire scene
+python demo.py -s "$SCENE" -m "$RUN/global" --point_cloud "$BASE" --style "$STYLE" --mode global
+
+# Transfer the reference style to a selected object
+python demo.py -s "$SCENE" -m "$RUN/local" --point_cloud "$BASE" --style "$STYLE" --mode local
 ```
 
-### Local edit
+For a local edit, left-click the object and right-click any regions to exclude in the first image, then close the window. DCGS saves the propagated masks in the run's `tracked_2d_masks/` folder. Use a new output directory when selecting a different object.
+
+**Render the result.** Choose the run you want to render. The first command below saves training-view images and the second renders a camera-path video. For a spiral video of Flower, keep `poses_bounds.npy` in the scene directory.
 
 ```bash
-python demo.py -s "$SCENE" -m "$RUN/local" \
-  --point_cloud "$BASE" --style "$STYLE" --mode local
-```
-
-Left-click the target on the first image, right-click to exclude background regions, then close the window to propagate the selection. On a headless machine, append `--sam_points 'x,y,1;x,y,0'` with your own pixel coordinates on the first image in filename order. The coordinates refer to the original image resolution.
-
-The run caches its masks in `tracked_2d_masks/` and reuses them on subsequent runs. Choose a fresh `-m` directory when selecting a different target. To restrict which parts of the **style reference** can supply color and texture, pass a separate binary image with `--style_mask` (white selects the region).
-
-## Render the result
-
-Choose the completed run and render either its training views or a camera-path video. The default stylization schedule ends at iteration 30,800.
-
-```bash
-EDIT="$RUN/local"                 # Use "$RUN/global" for the whole-scene edit
+EDIT="$RUN/local"  # or "$RUN/global"
 python render.py -m "$EDIT" --iteration 30800 --skip_test
 python render.py -m "$EDIT" --iteration 30800 --video --fps 30
 ```
 
-| Artifact | Path under the run directory |
-| --- | --- |
-| Stylized 3D Gaussians | `point_cloud/iteration_30800/point_cloud.ply` |
-| Rendered training views | `train/ours_30800/renders/*.png` |
-| Camera-path video | `video/ours_30800/<run-directory-name>.mp4` |
-
-For LLFF scenes, keep `poses_bounds.npy` in the scene directory to render the spiral trajectory.
-
-## Gradio Studio
+## ⚙️ Gradio interface
 
 ```bash
 python -m pip install 'gradio>=5,<6'
 python gradio_demo.py
 ```
 
-Open the local URL printed in the terminal. Select `llff/flower` and click **Load Scene & Initialize** to open its `stage1` reconstruction. Upload a reference and choose **global** or **local**. For a local edit, mark the object in the **Local Mask** tab and click **Generate / Propagate Mask**. Click **Run Style** to start optimization. Once it finishes, use **Camera View ID** to inspect the result across training views or **Render Sequence** to save the frames.
+Open the local address printed in the terminal. Select the scene, click **Load Scene & Initialize**, and upload a style image. For local editing, mark the target in **Local Mask** and click **Generate / Propagate Mask**. Click **Run Style**, then move the **Camera View ID** slider to inspect the result across views.
 
-## Acknowledgments
+## 🔗 Related projects
 
-DCGS builds on the 3DGS reconstruction and rendering code and draws on prior work in Gaussian scene stylization. [3D Gaussian Splatting](https://github.com/graphdeco-inria/gaussian-splatting) · [StylizedGS](https://github.com/Kristen-Z/StylizedGS)
+We thank the authors of the following projects for making their work available.
 
-We use Stable Diffusion features for matching and SAM 2 for mask propagation. [Diffusers](https://github.com/huggingface/diffusers) · [SAM 2](https://github.com/facebookresearch/sam2)
+- [3D Gaussian Splatting]() for Gaussian scene reconstruction and rendering.
+- [StylizedGS]() for its work on controllable Gaussian stylization.
+- [Diffusers]() for the Stable Diffusion implementation.
+- [SAM 2]() for promptable segmentation and mask propagation.
+
+Questions and feedback are welcome. [Open an issue]()
