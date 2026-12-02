@@ -1,14 +1,6 @@
-<h1 align="center">DCGS</h1>
-<p align="center"><strong>Diffusion-Prior-Guided Controllable Style Transfer for 3D Gaussian Splatting</strong></p>
-<p align="center">
-  <a href="#how-it-works">Method</a> ·
-  <a href="#setup">Setup</a> ·
-  <a href="#stylize-a-scene">Quick start</a> ·
-  <a href="#render-the-result">Rendering</a> ·
-  <a href="#gradio-studio">Gradio Studio</a>
-</p>
+# DCGS: Diffusion-Prior-Guided Controllable Style Transfer for 3D Gaussian Splatting
 
-Give DCGS a reconstructed 3D scene and a reference image. Transfer the style to the whole scene, or click an object to edit it across views. The result is a stylized Gaussian point cloud that you can render from new camera positions.
+This is the official PyTorch implementation of the following publication，if you like our project, please give us a star ⭐ on GitHub for latest update.
 
 <!-- Paper teaser goes here. -->
 
