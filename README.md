@@ -95,7 +95,9 @@ python -m pip install 'gradio>=5,<6'
 python gradio_demo.py
 ```
 
-Open the local address printed in the terminal. Select the scene, click **Load Scene & Initialize**, and upload a style image. For local editing, mark the target in **Local Mask** and click **Generate / Propagate Mask**. Click **Run Style**, then move the **Camera View ID** slider to inspect the result across views.
+Open the local address printed in the terminal. Select a scene and click **Load Scene & Initialize**. The **Shared camera view** slider shows the original and saved stylized renders side by side from the same camera. To create a new result, upload a style image and click **Run Style**. For local editing, first mark the target in **Local Mask** and click **Generate / Propagate Mask**.
+
+In **Trajectory video**, choose **Original** or **Stylized** and the **Train** or **Test** split, then click **Render video**. The studio renders intermediate camera poses between the selected views and exports a 30 fps MP4.
 
 ## 🔗 Related projects
 

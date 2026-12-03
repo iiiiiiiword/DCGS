@@ -1,9 +1,13 @@
+import ast
 import os
 import shutil
 import subprocess
 import sys
-import time
+import tempfile
+from collections import deque
+from functools import lru_cache
 from argparse import Namespace
+from pathlib import Path
 
 import gradio as gr
 import numpy as np
@@ -13,9 +17,9 @@ from PIL import Image, ImageDraw
 
 from gaussian_renderer import render
 from scene import GaussianModel, Scene
+from utils.studio_video import VIDEO_FPS, render_camera_video
 
 
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 DATASETS_ROOT = os.path.join(PROJECT_ROOT, "datasets")
 OUTPUT_ROOT = os.path.join(PROJECT_ROOT, "output")
@@ -25,37 +29,6 @@ STYLE_ITERATION = 30800
 VALID_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".JPG", ".JPEG", ".PNG")
 SAM2_CHECKPOINT = os.path.join(PROJECT_ROOT, "pre_models/sam2/checkpoints/sam2.1_hiera_small.pt")
 SAM2_CONFIG = "configs/sam2.1/sam2.1_hiera_s.yaml"
-
-GLOBAL_GAUSSIANS = None
-GLOBAL_SCENE = None
-GLOBAL_CAMERAS = []
-ACTIVE_SCENE = ""
-ACTIVE_MODEL_PATH = ""
-ACTIVE_POINT_CLOUD_PATH = ""
-ACTIVE_ITERATION = None
-IS_STYLIZED = False
-STYLE_TRANSFER_RUNNING = False
-
-CSS_STYLE = """
-body, .gradio-container { background-color: #1c1d22 !important; color: #e3e4e8 !important; }
-.sidebar-panel { background-color: #24252a !important; border-left: 1px solid #2f313a !important; padding: 12px !important; }
-.section-title { font-size: 13px; font-weight: bold; color: #b0b3b8; margin-top: 12px; margin-bottom: 6px; border-bottom: 1px solid #2f313a; padding-bottom: 3px; }
-button { border: 1px solid #434651 !important; font-size: 13px !important; font-weight: bold !important; }
-input, select, textarea { background-color: #2b2c33 !important; color: white !important; border: 1px solid #434651 !important; }
-.gradio-container [role="tablist"] button,
-.gradio-container [role="tablist"] button span,
-.gradio-container .tab-nav button,
-.gradio-container .tab-nav button span {
-    color: #ffffff !important;
-    opacity: 1 !important;
-}
-.gradio-container [role="tablist"] button[aria-selected="true"],
-.gradio-container .tab-nav button.selected {
-    color: #ffffff !important;
-    border-bottom-color: #ff7a2f !important;
-}
-"""
-
 
 def rel_to_project(path):
     if not path:
@@ -78,7 +51,8 @@ def has_scene_inputs(path):
     has_images = os.path.isdir(os.path.join(path, "images"))
     has_colmap = os.path.isdir(os.path.join(path, "sparse"))
     has_blender = os.path.isfile(os.path.join(path, "transforms_train.json"))
-    return has_images and (has_colmap or has_blender)
+    has_transforms = os.path.isfile(os.path.join(path, "transforms.json"))
+    return has_blender or (has_images and (has_colmap or has_transforms))
 
 
 def discover_scene_choices():
@@ -134,12 +108,14 @@ def find_scene_point_cloud(model_path, preferred_iteration=None):
 
 SCENE_CHOICES = discover_scene_choices()
 DEFAULT_SCENE = next(
-    (scene for scene in ("llff/horns", "tandt/m60", "in2n/face") if scene in SCENE_CHOICES),
+    (scene for scene in ("llff/flower", "llff/horns", "tandt/m60", "in2n/face") if scene in SCENE_CHOICES),
     SCENE_CHOICES[0] if SCENE_CHOICES else "",
 )
 
 
 def source_path_for(scene_name):
+    if scene_name and scene_name not in SCENE_CHOICES:
+        raise ValueError("Choose a scene from the dataset list.")
     return os.path.join(DATASETS_ROOT, scene_name)
 
 
@@ -245,133 +221,113 @@ def draw_points_and_mask(image, points=None, labels=None, mask=None):
     return base.convert("RGB")
 
 
-def build_dataset_args(source_path, model_path):
-    return Namespace(
-        sh_degree=3,
-        source_path=source_path,
-        model_path=model_path,
-        images="images",
-        depths="",
-        resolution=-1,
-        white_background=False,
-        data_device="cuda",
-        eval=False,
-        train_test_exp=False,
+def model_config(model_dir):
+    config = Path(model_dir, "cfg_args")
+    if not config.is_file():
+        return {}
+    call = ast.parse(config.read_text(), mode="eval").body
+    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name) or call.func.id != "Namespace":
+        raise ValueError(f"Unexpected configuration in {config}")
+    return {item.arg: ast.literal_eval(item.value) for item in call.keywords
+            if item.arg in {"mode", "sh_degree", "images", "resolution", "white_background"}}
+
+
+def saved_style(scene, mode):
+    root = Path(OUTPUT_ROOT, scene)
+    for folder in (Path(style_model_path_for(scene, mode)), root / mode, root / "style"):
+        ply, _ = find_scene_point_cloud(folder, STYLE_ITERATION)
+        if ply and model_config(folder).get("mode", "global" if folder.name == "style" else mode) == mode:
+            return ply
+    return None
+
+
+def workspace(scene, mode, load):
+    assets = resolve_base_assets(scene)
+    state, original, stylized = None, None, None
+    view_count = 0
+    message = "Load the selected scene."
+    if load and not assets.missing:
+        try:
+            base = assets.point_cloud_path
+            style = saved_style(scene, mode)
+            selected = dict(scene=scene, mode=mode, base=base, style=style)
+            original, stylized, view_count = render_view_pair(selected, 0)
+            state = selected
+            message = f"Loaded {scene}." if style else f"Loaded {scene}. Run Style to create a {mode} result."
+        except Exception as exc:
+            message = f"Could not load the scene: {exc}"
+    elif load:
+        message = "\n".join(assets.missing)
+    mask = first_frame_image(scene)[0] if mode == "local" and scene else None
+    sources = ["Original", "Stylized"] if state and state["style"] else ["Original"]
+    return (state, original, stylized, None, gr.update(choices=sources, value=sources[-1]),
+            mask, [], [], "Click the first frame to mark the object or its background.",
+            check_mask_and_scene_status(scene, mode), message,
+            gr.update(value=0, maximum=max(1, view_count - 1), interactive=view_count > 1))
+
+
+def load_workspace(scene, mode):
+    return workspace(scene, mode, True)
+
+
+def select_workspace(scene, mode, state):
+    return workspace(scene, mode, bool(state and state["scene"] == scene))
+
+
+@lru_cache(maxsize=1)
+def render_scene(scene_name, base_ply, version):
+    del version  # File revision is part of the cache key.
+    model_dir = Path(base_ply).parents[2]
+    cfg = model_config(model_dir)
+    args = Namespace(
+        source_path=source_path_for(scene_name), model_path=str(model_dir),
+        sh_degree=cfg.get("sh_degree", 3), images=cfg.get("images", "images"),
+        resolution=cfg.get("resolution", -1), white_background=cfg.get("white_background", False),
+        depths="", data_device="cpu", train_test_exp=False, eval=True,
     )
+    gaussians = GaussianModel(args.sh_degree)
+    iteration = int(Path(base_ply).parent.name.split("_")[-1])
+    scene = Scene(args, gaussians, load_iteration=iteration, shuffle=False)
+    return scene, gaussians, args
 
 
-def load_scene_model(scene_name, model_path, iteration, point_cloud_path=None):
-    global GLOBAL_GAUSSIANS, GLOBAL_SCENE, GLOBAL_CAMERAS
-    global ACTIVE_SCENE, ACTIVE_MODEL_PATH, ACTIVE_POINT_CLOUD_PATH, ACTIVE_ITERATION
-    dataset_args = build_dataset_args(source_path_for(scene_name), model_path)
-    GLOBAL_GAUSSIANS = GaussianModel(dataset_args.sh_degree)
-    GLOBAL_SCENE = Scene(dataset_args, GLOBAL_GAUSSIANS, load_iteration=iteration, shuffle=False)
-    GLOBAL_CAMERAS = GLOBAL_SCENE.getTrainCameras().copy()
-    ACTIVE_SCENE = scene_name
-    ACTIVE_MODEL_PATH = model_path
-    ACTIVE_ITERATION = iteration
-    if point_cloud_path:
-        ACTIVE_POINT_CLOUD_PATH = point_cloud_path
-    elif iteration is not None:
-        ACTIVE_POINT_CLOUD_PATH = os.path.join(model_path, "point_cloud", f"iteration_{iteration}", "point_cloud.ply")
-    else:
-        ACTIVE_POINT_CLOUD_PATH = ""
+@lru_cache(maxsize=1)
+def style_gaussians(ply, degree, version):
+    model = GaussianModel(degree)
+    model.load_ply(ply)
+    return model
 
 
-def gaussian_state_error():
-    if GLOBAL_GAUSSIANS is None:
-        return "Gaussian model is not loaded."
-
-    checks = (
-        ("xyz", getattr(GLOBAL_GAUSSIANS, "_xyz", None), 2, 3),
-        ("opacity", getattr(GLOBAL_GAUSSIANS, "_opacity", None), 2, 1),
-        ("scaling", getattr(GLOBAL_GAUSSIANS, "_scaling", None), 2, 3),
-        ("rotation", getattr(GLOBAL_GAUSSIANS, "_rotation", None), 2, 4),
-    )
-    for name, tensor, ndim, width in checks:
-        if tensor is None:
-            return f"Gaussian tensor '{name}' is missing."
-        if tensor.ndim != ndim:
-            return f"Gaussian tensor '{name}' has shape {tuple(tensor.shape)}, expected {ndim}D."
-        if tensor.shape[-1] != width:
-            return f"Gaussian tensor '{name}' has shape {tuple(tensor.shape)}, expected last dim {width}."
-    return ""
+def frame_image(camera, model, white_background):
+    with torch.no_grad():
+        background = model.get_xyz.new_full((3,), float(white_background))
+        pipe = Namespace(compute_cov3D_python=False, convert_SHs_python=False, debug=False, antialiasing=False)
+        return T.ToPILImage()(render(camera, model, pipe, background)["render"].clamp(0, 1).cpu())
 
 
-def reload_active_scene(scene_name, allow_base_fallback=True):
-    global IS_STYLIZED
-    model_path = ACTIVE_MODEL_PATH or base_model_path_for(scene_name)
-    preferred = STYLE_ITERATION if model_path != base_model_path_for(scene_name) else BASE_ITERATION
-    ply_path, iteration = find_scene_point_cloud(model_path, preferred_iteration=preferred)
-    if not ply_path and allow_base_fallback:
-        model_path = base_model_path_for(scene_name)
-        ply_path, iteration = find_scene_point_cloud(model_path, preferred_iteration=BASE_ITERATION)
-    if not ply_path:
-        return f"Cannot recover renderer: no point cloud found for active model {rel_to_project(model_path)}."
-
-    load_scene_model(scene_name, model_path, iteration, ply_path)
-    IS_STYLIZED = model_path != base_model_path_for(scene_name)
-    return ""
-
-
-def camera_slider_update():
-    max_idx = max(0, len(GLOBAL_CAMERAS) - 1)
-    return gr.update(minimum=0, maximum=max_idx, value=0)
+def render_view_pair(state, index):
+    scene, base, args = render_scene(state["scene"], state["base"], os.stat(state["base"]).st_mtime_ns)
+    cameras = sorted(scene.getTrainCameras() + scene.getTestCameras(), key=lambda cam: cam.image_name)
+    if not cameras:
+        raise ValueError("No registered cameras for this scene.")
+    cam = cameras[min(max(0, int(index)), len(cameras) - 1)]
+    original = frame_image(cam, base, args.white_background)
+    styled = None
+    if state["style"]:
+        ply = state["style"]
+        model = style_gaussians(ply, args.sh_degree, os.stat(ply).st_mtime_ns)
+        styled = frame_image(cam, model, args.white_background)
+    return original, styled, len(cameras)
 
 
-def render_single_frame(camera_idx):
-    if GLOBAL_GAUSSIANS is None or not GLOBAL_CAMERAS:
-        return make_placeholder_image(), "Scene is not loaded."
-
-    state_error = gaussian_state_error()
-    if state_error:
-        return make_placeholder_image(), f"Renderer state is invalid: {state_error}"
-
-    idx = max(0, min(int(camera_idx), len(GLOBAL_CAMERAS) - 1))
-    view_cam = GLOBAL_CAMERAS[idx]
-    background = torch.tensor([0, 0, 0], dtype=torch.float32, device="cuda")
-    pipe_args = Namespace(compute_cov3D_python=False, convert_SHs_python=False, debug=False, antialiasing=False)
-
+def camera_views(state, index):
+    if not state:
+        return None, None
     try:
-        with torch.no_grad():
-            render_pkg = render(view_cam, GLOBAL_GAUSSIANS, pipe_args, background)
-            image_tensor = torch.clamp(render_pkg["render"], min=0.0, max=1.0)
-            pil_img = T.ToPILImage()(image_tensor.cpu())
+        original, styled, _ = render_view_pair(state, index)
+        return original, styled
     except Exception as exc:
-        return make_placeholder_image(), f"Single-frame render failed: {exc}"
-
-    state = "stylized" if IS_STYLIZED else "base"
-    return pil_img, (
-        f"Viewer: {state} scene | camera {idx}/{len(GLOBAL_CAMERAS) - 1} | uid={view_cam.uid}\n"
-        f"Model: {rel_to_project(ACTIVE_MODEL_PATH)}\n"
-        f"Point cloud: {rel_to_project(ACTIVE_POINT_CLOUD_PATH)}"
-    )
-
-
-def load_base_3dgs_scene(scene_name):
-    global IS_STYLIZED
-    assets = resolve_base_assets(scene_name)
-    if assets.missing:
-        placeholder = make_placeholder_image()
-        return "\n".join(assets.missing), placeholder, placeholder, camera_slider_update(), [], [], check_mask_and_scene_status(scene_name, "local")
-
-    try:
-        IS_STYLIZED = False
-        load_scene_model(assets.scene_name, assets.model_path, assets.iteration, assets.point_cloud_path)
-        init_img, render_status = render_single_frame(0)
-        first_img, first_path = first_frame_image(assets.scene_name)
-        status = (
-            f"Loaded base scene: {assets.scene_name}\n"
-            f"Dataset: {rel_to_project(assets.source_path)}\n"
-            f"Point cloud: {rel_to_project(assets.point_cloud_path)}\n"
-            f"Cameras: {len(GLOBAL_CAMERAS)}\n"
-            f"Mask first frame: {rel_to_project(first_path)}\n"
-            f"{render_status}"
-        )
-        return status, init_img, first_img, camera_slider_update(), [], [], check_mask_and_scene_status(assets.scene_name, "local")
-    except Exception as exc:
-        placeholder = make_placeholder_image()
-        return f"Scene load failed: {exc}", placeholder, placeholder, camera_slider_update(), [], [], check_mask_and_scene_status(scene_name, "local")
+        raise gr.Error(f"Camera preview failed: {exc}") from exc
 
 
 def add_mask_click(scene_name, click_mode, points, labels, evt: gr.SelectData):
@@ -426,6 +382,7 @@ def generate_sam2_masks_from_points(scene_name, points, labels, progress=gr.Prog
             name_mapping[seq_name] = name
             shutil.copy2(os.path.join(image_dir, name), os.path.join(temp_video_dir, seq_name))
 
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         predictor = build_sam2_video_predictor(SAM2_CONFIG, SAM2_CHECKPOINT, device=device)
         inference_state = predictor.init_state(video_path=temp_video_dir)
         predictor.add_new_points_or_box(
@@ -497,251 +454,196 @@ def build_style_command(scene_name, style_image_path, mode, use_warmup, color_we
     return command, model_dir, assets
 
 
-def execute_style_transfer(scene_name, style_image_path, mode, use_warmup, color_weight, semantic_weight):
-    global IS_STYLIZED, STYLE_TRANSFER_RUNNING
+def execute_style_transfer(state, scene_name, style_image_path, mode, use_warmup, color_weight, semantic_weight):
+    def status(message):
+        return message, gr.skip(), gr.skip(), gr.skip()
+
+    if not state or state["scene"] != scene_name or state["mode"] != mode:
+        yield status("Load the selected scene before running style transfer.")
+        return
     style_image_path = file_value_to_path(style_image_path)
-    if GLOBAL_SCENE is None:
-        yield "Load a scene before running style transfer.", gr.update(), gr.update()
-        return
     if not style_image_path:
-        yield "Select or upload a style image first.", gr.update(), gr.update()
+        yield status("Select or upload a style image first.")
         return
-
-    assets = resolve_base_assets(scene_name)
-    if assets.missing:
-        yield "Cannot run style transfer:\n" + "\n".join(assets.missing), gr.update(), gr.update()
-        return
-
     if mode == "local":
         ready, mask_count, image_count = mask_cache_ready(scene_name)
         if not ready:
-            yield (
-                f"Local style needs SAM2 masks first: {mask_count}/{image_count} found.\n"
-                "Open the Local Mask tab, click foreground/background points, then run Generate / Propagate Mask."
-            ), gr.update(), gr.update()
+            yield status(f"Local masks ready: {mask_count}/{image_count}. Generate masks in the Local Mask panel first.")
             return
 
     command, model_dir, _ = build_style_command(scene_name, style_image_path, mode, use_warmup, color_weight, semantic_weight)
-    header = [
-        "Starting real style transfer via demo.py",
-        f"Scene: {scene_name}",
-        f"Mode: {mode}",
-        f"Output: {rel_to_project(model_dir)}",
-        f"Style: {rel_to_project(style_image_path)}",
-        "Command: " + " ".join(rel_to_project(item) if item.startswith(PROJECT_ROOT) else item for item in command),
-        "",
-    ]
-    STYLE_TRANSFER_RUNNING = True
-    yield "\n".join(header), gr.update(), gr.update()
-
+    render_scene.cache_clear()
+    style_gaussians.cache_clear()
+    torch.cuda.empty_cache()
+    tail = deque([f"Styling {scene_name} · {mode}"], maxlen=40)
+    yield status(tail[0])
     try:
-        process = subprocess.Popen(
-            command,
-            cwd=PROJECT_ROOT,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        )
+        with subprocess.Popen(command, cwd=PROJECT_ROOT, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True) as process:
+            for line in process.stdout:
+                tail.append(line.rstrip())
+                yield status("\n".join(tail))
+            if process.wait():
+                raise RuntimeError(f"demo.py exited with code {process.returncode}")
+        ply, _ = find_scene_point_cloud(model_dir, STYLE_ITERATION)
+        if not ply:
+            raise FileNotFoundError(f"No stylized point cloud under {model_dir}")
+        tail.append(f"Style transfer complete. Loaded {rel_to_project(ply)}")
+        yield ("\n".join(tail), dict(state, style=ply), None,
+               gr.update(choices=["Original", "Stylized"], value="Stylized"))
     except Exception as exc:
-        STYLE_TRANSFER_RUNNING = False
-        yield "\n".join(header + [f"Failed to start style transfer: {exc}"]), gr.update(), gr.update()
-        return
+        yield status("\n".join([*tail, f"Style transfer failed: {exc}"]))
 
-    tail = []
-    for line in process.stdout:
-        tail.append(line.rstrip())
-        tail = tail[-40:]
-        yield "\n".join(header + tail), gr.update(), gr.update()
 
-    return_code = process.wait()
-    if return_code != 0:
-        STYLE_TRANSFER_RUNNING = False
-        yield "\n".join(header + tail + [f"Style transfer failed with exit code {return_code}."]), gr.update(), gr.update()
-        return
-
-    stylized_ply, stylized_iter = find_scene_point_cloud(model_dir, preferred_iteration=STYLE_ITERATION)
-    if not stylized_ply:
-        STYLE_TRANSFER_RUNNING = False
-        yield "\n".join(header + tail + [f"Training finished, but no stylized point cloud was found in {rel_to_project(model_dir)}."]), gr.update(), gr.update()
-        return
-
+def execute_pipeline_rendering(state, source, track, progress=gr.Progress()):
+    if not state:
+        raise gr.Error("Load a scene before rendering a video.")
+    if source not in ("Original", "Stylized") or track not in ("Train", "Test"):
+        raise gr.Error("Select a model and a camera trajectory.")
+    ply = state["style"] if source == "Stylized" else state["base"]
+    if not ply:
+        raise gr.Error("Run Style before rendering a stylized video.")
+    encoder = shutil.which("ffmpeg")
+    if not encoder:
+        raise gr.Error("Install FFmpeg with the libx264 encoder to render MP4 videos.")
+    yield None, f"Rendering {source.lower()} scene along the {track.lower()} trajectory…"
+    output = None
     try:
-        load_scene_model(scene_name, model_dir, stylized_iter, stylized_ply)
-        IS_STYLIZED = True
-        image, render_status = render_single_frame(0)
-        done_log = "\n".join(
-            header
-            + tail[-20:]
-            + [
-                "",
-                "Style transfer complete.",
-                f"Loaded stylized point cloud: {rel_to_project(stylized_ply)}",
-                render_status,
-            ]
-        )
-        STYLE_TRANSFER_RUNNING = False
-        yield done_log, image, camera_slider_update()
+        scene, model, args = render_scene(state["scene"], state["base"], os.stat(state["base"]).st_mtime_ns)
+        cameras = scene.getTrainCameras() if track == "Train" else scene.getTestCameras()
+        if not cameras:
+            raise ValueError(f"The evaluation split has no {track.lower()} cameras.")
+        if source == "Stylized":
+            model = style_gaussians(ply, args.sh_degree, os.stat(ply).st_mtime_ns)
+        target = Path(ply).parents[2] / "gradio_sequence"
+        target.mkdir(exist_ok=True)
+        output = Path(tempfile.mkdtemp(prefix=f"{source.lower()}_{track.lower()}_", dir=target))
+        video = output / f"{source.lower()}-{track.lower()}.mp4"
+        frame_count = render_camera_video(cameras, lambda cam: frame_image(cam, model, args.white_background),
+                                         video, encoder, progress)
     except Exception as exc:
-        STYLE_TRANSFER_RUNNING = False
-        yield "\n".join(header + tail + [f"Stylized model reload failed: {exc}"]), gr.update(), gr.update()
+        if output is not None:
+            shutil.rmtree(output, ignore_errors=True)
+        reason = getattr(exc, "stderr", None) or str(exc)
+        raise gr.Error(f"Video rendering failed: {reason}") from exc
+    yield str(video), (f"{source} · {track} · {len(cameras)} camera views · "
+                       f"{frame_count} frames at {VIDEO_FPS} fps\n{rel_to_project(video)}")
 
 
-def execute_pipeline_rendering(scene_name, progress=gr.Progress()):
-    if STYLE_TRANSFER_RUNNING:
-        yield gr.update(), "Style transfer is still running. Wait until the stylized point cloud is loaded before rendering a sequence."
-        return
-    if GLOBAL_SCENE is None or GLOBAL_GAUSSIANS is None:
-        yield make_placeholder_image(), "Load a scene before rendering."
-        return
-    if ACTIVE_SCENE and ACTIVE_SCENE != scene_name:
-        yield gr.update(), (
-            f"Selected scene is {scene_name}, but the loaded renderer is {ACTIVE_SCENE}.\n"
-            "Load the selected scene before rendering a sequence."
-        )
-        return
+theme = gr.themes.Base(
+    primary_hue="blue", neutral_hue="slate", font=["Inter", "Segoe UI", "sans-serif"],
+)
 
-    state_error = gaussian_state_error()
-    if state_error:
-        recover_error = reload_active_scene(scene_name, allow_base_fallback=False)
-        if recover_error:
-            yield gr.update(), f"Renderer state was invalid: {state_error}\n{recover_error}"
-            return
-        state_error = gaussian_state_error()
-        if state_error:
-            yield gr.update(), f"Renderer state is still invalid after reload: {state_error}"
-            return
-
-    scene = GLOBAL_SCENE
-    gaussians = GLOBAL_GAUSSIANS
-    active_model_path = ACTIVE_MODEL_PATH
-    active_point_cloud_path = ACTIVE_POINT_CLOUD_PATH
-    active_iteration = ACTIVE_ITERATION
-    active_is_stylized = IS_STYLIZED
-
-    if active_is_stylized and active_model_path == base_model_path_for(scene_name):
-        yield gr.update(), "Renderer state says stylized, but the active model path is the base model. Reload the stylized result first."
-        return
-    if not active_point_cloud_path or not os.path.isfile(active_point_cloud_path):
-        yield gr.update(), f"Active point cloud is missing: {rel_to_project(active_point_cloud_path)}"
-        return
-
-    camera_track = "train views"
-    cameras = scene.getTrainCameras().copy()
-    if not cameras:
-        yield gr.update(), f"No cameras found for track: {camera_track}"
-        return
-
-    stamp = time.strftime("%Y%m%d_%H%M%S")
-    state = "stylized" if active_is_stylized else "base"
-    iteration_label = active_iteration if active_iteration is not None else "unknown"
-    save_dir = os.path.join(active_model_path, "gradio_sequence", f"ours_{iteration_label}_{stamp}")
-    os.makedirs(save_dir, exist_ok=True)
-
-    background = torch.tensor([0, 0, 0], dtype=torch.float32, device="cuda")
-    pipe_args = Namespace(compute_cov3D_python=False, convert_SHs_python=False, debug=False, antialiasing=False)
-
-    yield gr.update(), (
-        f"Rendering {state} sequence from locked renderer snapshot.\n"
-        f"Model: {rel_to_project(active_model_path)}\n"
-        f"Point cloud: {rel_to_project(active_point_cloud_path)}\n"
-        f"Frames: {len(cameras)} | Output: {rel_to_project(save_dir)}"
-    )
-
-    last_img = None
-    for idx, cam in enumerate(progress.tqdm(cameras, desc=f"Rendering {camera_track}")):
-        try:
-            with torch.no_grad():
-                render_pkg = render(cam, gaussians, pipe_args, background)
-                image_tensor = torch.clamp(render_pkg["render"], min=0.0, max=1.0)
-                pil_img = T.ToPILImage()(image_tensor.cpu())
-        except Exception as exc:
-            yield gr.update(), (
-                f"Render failed at frame {idx}: {exc}\n"
-                "Stopped without falling back to the base model.\n"
-                f"Active point cloud: {rel_to_project(active_point_cloud_path)}"
-            )
-            return
-        pil_img.save(os.path.join(save_dir, f"{idx:05d}.png"))
-        last_img = pil_img
-        if idx == 0 or (idx + 1) % 10 == 0 or idx + 1 == len(cameras):
-            yield gr.update(), (
-                f"Rendering {state} sequence: {idx + 1}/{len(cameras)} | uid={cam.uid}\n"
-                f"Model: {rel_to_project(active_model_path)}\n"
-                f"Point cloud: {rel_to_project(active_point_cloud_path)}\n"
-                f"Saved to: {rel_to_project(save_dir)}"
-            )
-
-    yield last_img or gr.update(), (
-        f"Render sequence complete: {len(cameras)} frames.\n"
-        f"State: {state}\n"
-        f"Model: {rel_to_project(active_model_path)}\n"
-        f"Point cloud: {rel_to_project(active_point_cloud_path)}\n"
-        f"Saved to: {rel_to_project(save_dir)}"
-    )
-
-
-with gr.Blocks(title="DCGS Studio", css=CSS_STYLE) as demo:
+with gr.Blocks(
+    title="DCGS Studio · 3D Scene Stylization",
+    theme=theme,
+    css=Path(PROJECT_ROOT, "assets", "studio.css").read_text(encoding="utf-8"),
+) as demo:
+    loaded = gr.State(None)
     mask_points_state = gr.State([])
     mask_labels_state = gr.State([])
 
-    with gr.Row():
-        with gr.Column(scale=3):
-            gr.Markdown("Viewport System: **Live Synchronized**")
-            with gr.Tabs():
-                with gr.TabItem("3D Viewer"):
-                    main_render_output = gr.Image(interactive=False, show_label=False, height=520, value=make_placeholder_image())
-                    camera_slider = gr.Slider(0, 1, value=0, step=1, label="Camera View ID")
-                with gr.TabItem("Local Mask"):
-                    local_mask_image = gr.Image(
-                        label="Click foreground/background points on the first frame",
-                        interactive=True,
-                        type="pil",
-                        height=520,
-                        value=first_frame_image(DEFAULT_SCENE)[0],
-                    )
-                    with gr.Row():
-                        mask_click_mode = gr.Radio(["Foreground", "Background"], value="Foreground", label="Click label")
-                        reset_mask_btn = gr.Button("Reset Points")
-                        generate_mask_btn = gr.Button("Generate / Propagate Mask", variant="primary")
-                    mask_status_box = gr.Textbox(label="Mask Status", interactive=False, lines=3)
-
-            interaction_log = gr.Textbox(label="System Running Trace Logs", interactive=False, value="Waiting for scene load.", lines=10)
-
-        with gr.Column(scale=1, elem_classes=["sidebar-panel"]):
-            gr.Markdown("<div class='section-title'>Scene Assets</div>")
-            input_scene_name = gr.Dropdown(choices=SCENE_CHOICES, value=DEFAULT_SCENE, label="Dataset scene", interactive=True)
-            load_scene_btn = gr.Button("Load Scene & Initialize", variant="secondary")
-            resolved_status_box = gr.Textbox(value=check_mask_and_scene_status(DEFAULT_SCENE, "global"), interactive=False, show_label=False, lines=7)
-
-            gr.Markdown("<div class='section-title'>Style</div>")
-            style_image_preview = gr.Image(label="Style image", show_label=True, height=180, type="filepath")
-            style_mode = gr.Radio(["global", "local"], value="global", label="Optimization mode")
-            enable_warmup = gr.Checkbox(label="Warm-up", value=True)
-            color_weight = gr.Slider(0.0, 1.0, value=0.25, step=0.05, label="color_weight")
-            semantic_weight = gr.Slider(0.0, 5.0, value=1.0, step=0.1, label="semantic_weight")
-            style_btn = gr.Button("Run Style", variant="primary")
-
-            gr.Markdown("<div class='section-title'>Render</div>")
-            render_btn = gr.Button("Render Sequence", variant="secondary")
-
-    input_scene_name.change(fn=check_mask_and_scene_status, inputs=[input_scene_name, style_mode], outputs=[resolved_status_box])
-    style_mode.change(fn=check_mask_and_scene_status, inputs=[input_scene_name, style_mode], outputs=[resolved_status_box])
-
-    load_scene_btn.click(
-        fn=load_base_3dgs_scene,
-        inputs=[input_scene_name],
-        outputs=[
-            interaction_log,
-            main_render_output,
-            local_mask_image,
-            camera_slider,
-            mask_points_state,
-            mask_labels_state,
-            resolved_status_box,
-        ],
+    gr.HTML(
+        '<header class="studio-brand"><span class="studio-mark" aria-hidden="true"></span>'
+        '<strong>DCGS</strong><span class="brand-divider" aria-hidden="true"></span>Studio</header>',
+        padding=False,
     )
-    camera_slider.change(fn=render_single_frame, inputs=[camera_slider], outputs=[main_render_output, interaction_log])
+    with gr.Row(elem_id="studio-heading"):
+        gr.Markdown("# 3D scene stylization")
+        style_mode = gr.Radio(
+            choices=[("Global", "global"), ("Local", "local")], value="global",
+            label="Stylization mode", show_label=False, container=False,
+            elem_id="mode-picker", elem_classes="segmented",
+        )
+
+    with gr.Row(elem_id="studio-settings"):
+        with gr.Column(min_width=0, elem_classes="settings-group"):
+            gr.Markdown("### Scene")
+            input_scene_name = gr.Dropdown(
+                choices=SCENE_CHOICES, value=DEFAULT_SCENE, label="Dataset scene",
+                show_label=False, interactive=True, container=False,
+            )
+            load_scene_btn = gr.Button("Load Scene & Initialize", elem_classes="quiet-button")
+        with gr.Column(min_width=0, elem_classes="settings-group"):
+            gr.Markdown("### Style image")
+            style_image_preview = gr.Image(
+                label="Style image", show_label=False, height=108, type="filepath",
+                interactive=True, placeholder="Drop or upload an image", elem_id="style-input",
+            )
+        with gr.Column(min_width=0, elem_classes="settings-group"):
+            with gr.Row(elem_classes="card-heading"):
+                gr.Markdown("### Optimization")
+                enable_warmup = gr.Checkbox(label="Color warm-up", value=True, container=False)
+            color_weight = gr.Slider(
+                0.0, 1.0, value=0.25, step=0.05, label="Color weight", container=False,
+            )
+            semantic_weight = gr.Slider(
+                0.0, 5.0, value=1.0, step=0.1, label="Semantic weight", container=False,
+            )
+
+    gr.Markdown("## Scene comparison", elem_id="comparison-heading")
+    with gr.Row(elem_id="media-grid", equal_height=True):
+        with gr.Column(min_width=0, elem_classes="media-card"):
+            gr.Markdown("### Original scene")
+            original_image = gr.Image(label="Original camera view", show_label=False, interactive=False,
+                                      format="png", height=285, elem_classes="compare-view")
+            camera_slider = gr.Slider(0, 1, value=0, step=1, label="Shared camera view", interactive=False)
+        with gr.Column(min_width=0, elem_classes="media-card"):
+            gr.Markdown("### Stylized scene")
+            styled_image = gr.Image(label="Stylized camera view", show_label=False, interactive=False,
+                                    format="png", height=285, elem_classes="compare-view")
+            with gr.Row(elem_classes="card-actions"):
+                style_btn = gr.Button("Run Style", variant="primary", elem_classes="primary-action")
+        with gr.Column(min_width=0, elem_classes="media-card"):
+            gr.Markdown("### Trajectory video")
+            video_output = gr.Video(label="Trajectory video", show_label=False, interactive=False,
+                                    height=285, elem_classes="compare-view")
+            with gr.Row(elem_id="video-options"):
+                video_source = gr.Dropdown(["Original"], value="Original", label="Model", interactive=True, min_width=80)
+                track = gr.Radio(["Train", "Test"], value="Train", label="Trajectory", elem_classes="segmented")
+            with gr.Row(elem_classes="card-actions"):
+                render_btn = gr.Button("Render video", elem_classes="secondary-action")
+
+    with gr.Column(visible=False, elem_id="mask-panel", elem_classes="media-card") as mask_panel:
+        with gr.Row(elem_classes="card-heading"):
+            gr.Markdown("### Local Mask")
+            mask_click_mode = gr.Radio(
+                ["Foreground", "Background"], value="Foreground", label="Click label",
+                show_label=False, container=False, elem_classes="segmented",
+            )
+        local_mask_image = gr.Image(label="Select points on the first frame", interactive=False, type="pil",
+                                    show_label=False, height=320)
+        mask_status_box = gr.Textbox(label="Mask status", show_label=False, interactive=False, lines=1,
+                                     max_lines=3, container=False, elem_classes="mask-feedback")
+        with gr.Row(elem_classes="card-actions"):
+            reset_mask_btn = gr.Button("Reset Points", elem_classes="quiet-button")
+            generate_mask_btn = gr.Button("Generate / Propagate Mask", elem_classes="secondary-action")
+
+    with gr.Accordion("Activity & scene details", open=False, elem_id="activity-panel"):
+        with gr.Row():
+            interaction_log = gr.Textbox(
+                label="Run log", interactive=False, value="Waiting for scene load.",
+                lines=3, max_lines=10, elem_classes="studio-log",
+            )
+            resolved_status_box = gr.Textbox(
+                label="Scene details", value=check_mask_and_scene_status(DEFAULT_SCENE, "global"),
+                interactive=False, lines=3, max_lines=8, elem_classes="studio-log",
+            )
+
+    workspace_outputs = [
+        loaded, original_image, styled_image, video_output, video_source,
+        local_mask_image, mask_points_state, mask_labels_state, mask_status_box, resolved_status_box,
+        interaction_log, camera_slider,
+    ]
+    camera_inputs = [loaded, camera_slider]
+    camera_outputs = [original_image, styled_image]
+    jobs = dict(concurrency_id="studio-models", concurrency_limit=1)
+    style_mode.change(lambda mode: gr.update(visible=mode == "local"), style_mode, mask_panel, queue=False)
+    gr.on([input_scene_name.change, style_mode.change], select_workspace,
+          [input_scene_name, style_mode, loaded], workspace_outputs, **jobs)
+    load_scene_btn.click(load_workspace, [input_scene_name, style_mode], workspace_outputs, **jobs)
+    camera_slider.input(camera_views, camera_inputs, camera_outputs, trigger_mode="always_last",
+                        show_progress="hidden", **jobs)
 
     local_mask_image.select(
         fn=add_mask_click,
@@ -757,18 +659,17 @@ with gr.Blocks(title="DCGS Studio", css=CSS_STYLE) as demo:
         fn=generate_sam2_masks_from_points,
         inputs=[input_scene_name, mask_points_state, mask_labels_state],
         outputs=[local_mask_image, mask_status_box, resolved_status_box],
+        **jobs,
     )
 
-    style_btn.click(
-        fn=execute_style_transfer,
-        inputs=[input_scene_name, style_image_preview, style_mode, enable_warmup, color_weight, semantic_weight],
-        outputs=[interaction_log, main_render_output, camera_slider],
+    style_job = style_btn.click(
+        execute_style_transfer, [loaded, input_scene_name, style_image_preview, style_mode,
+                                 enable_warmup, color_weight, semantic_weight],
+        [interaction_log, loaded, video_output, video_source], **jobs,
     )
-    render_btn.click(
-        fn=execute_pipeline_rendering,
-        inputs=[input_scene_name],
-        outputs=[main_render_output, interaction_log],
-    )
+    style_job.then(camera_views, camera_inputs, camera_outputs, **jobs)
+    gr.on([track.input, video_source.input], lambda: None, outputs=video_output, **jobs)
+    render_btn.click(execute_pipeline_rendering, [loaded, video_source, track], [video_output, interaction_log], **jobs)
 
 
 if __name__ == "__main__":
