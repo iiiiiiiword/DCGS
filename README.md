@@ -103,9 +103,7 @@ In **Trajectory video**, choose **Original** or **Stylized** and the **Train** o
 
 We thank the authors of the following projects for making their work available.
 
-- [3D Gaussian Splatting]() for Gaussian scene reconstruction and rendering.
-- [StylizedGS]() for its work on controllable Gaussian stylization.
-- [Diffusers]() for the Stable Diffusion implementation.
-- [SAM 2]() for promptable segmentation and mask propagation.
+- [3D Gaussian Splatting](https://github.com/graphdeco-inria/gaussian-splatting) for Gaussian scene reconstruction and rendering.
+- [StylizedGS](https://github.com/Kristen-Z/StylizedGS) for its work on controllable Gaussian stylization.
 
-Questions and feedback are welcome. [Open an issue]()
+Questions and feedback are welcome.
