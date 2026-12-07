@@ -509,8 +509,8 @@ def training(dataset, opt, pipe, df_model, style_image_path, args):
                 reference = original_renders[viewpoint_cam.uid].to(image.device)
                 loss_background_preservation = background_preservation_loss(image, reference, raw_content_mask)
 
-            loss_opacity_reg = torch.mean(torch.relu(gaussians._opacity - original_opacity))
-            loss_scale_reg = torch.mean(torch.relu(gaussians._scaling - original_scale))
+            loss_opacity_reg = torch.mean(torch.abs(gaussians._opacity - original_opacity))
+            loss_scale_reg = torch.mean(torch.abs(gaussians._scaling - original_scale))
             
             loss_rec = loss_tv + loss_opacity_reg + loss_scale_reg + loss_background_preservation * 100.0
             
