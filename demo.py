@@ -94,7 +94,6 @@ class DevaTrackerMaskExtractor:
                 continue
 
             mask_np = np.array(Image.open(mask_path).convert("L"))
-            # Binary masks need one byte per pixel; int64 costs 8x more RAM.
             mask = torch.from_numpy(mask_np > 127)
             aligned_masks.append(mask)
 
