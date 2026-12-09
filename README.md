@@ -5,7 +5,7 @@ This is the official PyTorch implementation of DCGS. If you find this project us
 > **DCGS: Diffusion-Prior-Guided Controllable Style Transfer for 3D Gaussian Splatting** <br>
 > [Boyu He](https://iiiiiiiword.github.io), [Yunfan Ye](https://yunfan1202.github.io/), Xichen Tan, Zhiping Cai <br>
 > *AAAI 2027* <br>
-> [Project Page]() | [Paper]()
+> [Project Page]() | [Paper](https://arxiv.org/abs/2612.12538)
 
 ## 📖 Introduction
 **TL;DR: DCGS transfers the style of a reference image to an entire 3D Gaussian scene or to an object selected with a few clicks in one view.**
